@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Pseudo 3D Racing Engine</title>
+<style>
+body { margin:0; overflow:hidden; background:#111; }
+canvas { display:block; margin:0 auto; background:#87CEEB; }
+</style>
+</head>
+<body>
+<canvas id="game" width="900" height="600"></canvas>
+
+<script>
+/* ============================
+   CONFIG
+============================ */
+const FPS = 60;
+const FIXED_DT = 1 / FPS;
+const ROAD_WIDTH = 2000;
+const SEGMENT_LENGTH = 200;
+const DRAW_DISTANCE = 300;
+const CAMERA_HEIGHT = 1000;
+const CAMERA_DEPTH = 1.0;
+const MAX_SPEED = 8000;
+
+/* ============================
+   INPUT
+============================ */
+class Input {
+  constructor() {
+    this.keys = {};
+    window.addEventListener("keydown", e => this.keys[e.code] = true);
+    window.addEventListener("keyup", e => this.keys[e.code] = false);
+  }
+  isDown(code){ return !!this.keys[code]; }
+}
+
+/* ============================
+   CAR (vector-based handling)
+============================ */
+class Car {
+  constructor() {
+    this.z = 0;
+    this.speed = 0;
+    this.x = 0;
+    this.heading = 0;
+
+    this.engineForce = 6000;
+    this.brakeForce = 9000;
+    this.drag = 0.0005;
+    this.maxSteer = 2.5;
+  }
+
+  update(dt, input) {
+    const accel = input.isDown("ArrowUp") ? 1 : 0;
+    const brake = input.isDown("ArrowDown") ? 1 : 0;
+    const steer = (input.isDown("ArrowLeft")?-1:0) + (input.isDown("ArrowRight")?1:0);
+
+    const force = accel * this.engineForce - brake * this.brakeForce;
+    this.speed += force * dt;
+    this.speed -= this.speed * this.drag;
+    this.speed = Math.max(0, Math.min(MAX_SPEED, this.speed));
+
+    const speedFactor = 1 / (1 + this.speed * 0.0005);
+    const steerAmount = steer * this.maxSteer * speedFactor;
+
+    this.heading += steerAmount * dt;
+    this.x += Math.sin(this.heading) * this.speed * dt * 0.002;
+
+    this.z += this.speed * dt;
+  }
+}
+
+/* ============================
+   TRACK SEGMENTS
+============================ */
+class Track {
+  constructor() {
+    this.segments = [];
+    this.build();
+  }
+
+  addSegment(curve, grade) {
+    const n = this.segments.length;
+    this.segments.push({
+      index:n,
+      curve,
+      grade,
+      sprites:[]
+    });
+  }
+
+  build() {
+    for(let i=0;i<50;i++) this.addSegment(0,0);
+    for(let i=0;i<50;i++) this.addSegment(0.8,0);
+    for(let i=0;i<50;i++) this.addSegment(0,0.6);
+    for(let i=0;i<50;i++) this.addSegment(-0.7,-0.3);
+
+    // add roadside objects
+    this.segments.forEach((s,i)=>{
+      if(i%20===0){
+        s.sprites.push({offset:-2,type:"tree"});
+        s.sprites.push({offset:2,type:"tree"});
+      }
+    });
+  }
+
+  find(z){
+    return this.segments[Math.floor(z/SEGMENT_LENGTH)%this.segments.length];
+  }
+}
+
+/* ============================
+   PROJECTION
+============================ */
+function project(point, cameraZ, cameraX, cameraY, width, height){
+  const dz = point.z - cameraZ;
+  const scale = CAMERA_DEPTH / dz;
+
+  return {
+    x: Math.round((width/2) + scale*(point.x - cameraX)*(width/2)),
+    y: Math.round((height/2) - scale*(point.y - cameraY)*(height/2)),
+    w: Math.round(scale*ROAD_WIDTH*(width/2)),
+    scale
+  };
+}
+
+/* ============================
+   ENGINE
+============================ */
+class Game {
+  constructor(canvas){
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.input = new Input();
+    this.car = new Car();
+    this.track = new Track();
+
+    this.lastTime = 0;
+    this.accum = 0;
+
+    requestAnimationFrame(this.loop.bind(this));
+  }
+
+  loop(timestamp){
+    const delta = (timestamp - this.lastTime)/1000;
+    this.lastTime = timestamp;
+    this.accum += delta;
+
+    while(this.accum >= FIXED_DT){
+      this.update(FIXED_DT);
+      this.accum -= FIXED_DT;
+    }
+
+    this.render();
+    requestAnimationFrame(this.loop.bind(this));
+  }
+
+  update(dt){
+    this.car.update(dt,this.input);
+  }
+
+  render(){
+    const ctx = this.ctx;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+
+    ctx.clearRect(0,0,W,H);
+
+    const baseSegment = this.track.find(this.car.z);
+    const baseIndex = baseSegment.index;
+
+    let x = 0;
+    let dx = 0;
+
+    for(let n=0;n<DRAW_DISTANCE;n++){
+
+      const seg = this.track.segments[(baseIndex+n)%this.track.segments.length];
+
+      const z1 = n*SEGMENT_LENGTH - (this.car.z%SEGMENT_LENGTH);
+      const z2 = z1 + SEGMENT_LENGTH;
+
+      dx += seg.curve;
+      x += dx;
+
+      const p1 = project(
+        {x:x - this.car.x*ROAD_WIDTH, y:seg.grade*n*20, z:z1},
+        0,0,CAMERA_HEIGHT,W,H
+      );
+
+      const p2 = project(
+        {x:x + dx - this.car.x*ROAD_WIDTH, y:seg.grade*(n+1)*20, z:z2},
+        0,0,CAMERA_HEIGHT,W,H
+      );
+
+      if(p1.y >= p2.y) continue;
+
+      // road
+      ctx.fillStyle = (n%2)?"#666":"#777";
+      ctx.beginPath();
+      ctx.moveTo(p1.x-p1.w,p1.y);
+      ctx.lineTo(p1.x+p1.w,p1.y);
+      ctx.lineTo(p2.x+p2.w,p2.y);
+      ctx.lineTo(p2.x-p2.w,p2.y);
+      ctx.closePath();
+      ctx.fill();
+
+      // sprites
+      seg.sprites.forEach(sprite=>{
+        const scale = p1.scale;
+        const spriteX = p1.x + scale*sprite.offset*ROAD_WIDTH*(W/2);
+        const spriteY = p1.y;
+        const size = 200*scale;
+
+        if(sprite.type==="tree"){
+          ctx.fillStyle="green";
+          ctx.fillRect(spriteX-size/4,spriteY-size,size/2,size);
+        }
+      });
+    }
+
+    // player car
+    ctx.fillStyle="red";
+    ctx.fillRect(W/2-25,H-120,50,80);
+
+    // speed HUD
+    ctx.fillStyle="white";
+    ctx.fillText("Speed: "+Math.round(this.car.speed),20,30);
+  }
+}
+
+/* ============================
+   START
+============================ */
+const game = new Game(document.getElementById("game"));
+</script>
+</body>
+</html>
